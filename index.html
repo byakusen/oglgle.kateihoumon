@@ -272,6 +272,10 @@
       background-color: #ffcccc !important;
       border: 2px solid #e74c3c !important;
     }
+    /* 「家庭訪問を希望しない」の印刷用の名前一覧（画面ではかくす） */
+    .novisit-print-text {
+      display: none;
+    }
 
     /* -------------------------------------
        CSS: Buttons & Footer
@@ -387,12 +391,15 @@
       .schedule-wrapper input[type="text"] { border: none !important; background: none !important; padding: 0 !important; font-size: 8pt !important; color: black !important; box-shadow: none !important; }
       .schedule-wrapper .schedule-slot { border: none !important; background: none !important; padding: 0 !important; box-shadow: none !important; min-height: 0 !important; height: auto !important; display: block !important; text-align: center !important; white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important; font-size: 8pt !important; line-height: 1.2 !important; }
       .schedule-wrapper input::placeholder { color: transparent !important; }
-      .schedule-wrapper .readonly-text { background: none !important; color: black !important; font-size: 6pt !important; padding: 0 !important; font-weight: normal !important; min-height: 0 !important; display: block !important; white-space: pre !important; overflow: hidden !important; line-height: 1.3 !important; }
+      .schedule-wrapper .readonly-text { background: none !important; color: black !important; font-size: 5.5pt !important; padding: 0 !important; font-weight: normal !important; min-height: 0 !important; display: block !important; white-space: pre !important; overflow: hidden !important; line-height: 1.3 !important; padding-left: 1pt !important; letter-spacing: -0.02em !important; }
       .schedule-wrapper th { font-weight: bold !important; text-align: center !important; }
       /* 印刷時：本文（時刻行）のマスの縦幅を一定にする（名前の有無・行数で高さが変わらないように） */
       .schedule-wrapper tbody td { height: 13mm !important; vertical-align: middle !important; }
       /* 印刷時：時刻列（各行の先頭マス）を横中央揃えに */
       .schedule-wrapper tbody td:first-child { text-align: center !important; }
+      /* 印刷時：「家庭訪問を希望しない」は入力欄をかくし、名前を間をつめて全員表示（入りきらなければ折り返す） */
+      .schedule-wrapper .novisit-inputs { display: none !important; }
+      .schedule-wrapper .novisit-print-text { display: block !important; font-size: 8pt !important; white-space: normal !important; line-height: 1.4 !important; color: black !important; }
     }
   </style>
 </head>
@@ -629,6 +636,48 @@
     const STORAGE_KEY_PASSWORD = 'homeVisitSettingsPassword_v1';
     let settingsPassword = localStorage.getItem(STORAGE_KEY_PASSWORD) || "1234";
     let pendingTabTarget = null;
+
+    /* -------------------------------------
+       未保存の変更の記録（クラス単位）
+       - このパソコンで変更して、まだクラウドに保存できていないクラスを覚えておく。
+       - 記録があるクラスは、クラウドの古いデータで上書きしない（このパソコンのデータを保存する）。
+       - 記録がないクラスは、クラウドの最新データを使う。
+    -------------------------------------- */
+    const STORAGE_KEY_DIRTY = 'homeVisitDirtyClasses_v1';
+    let dirtyClasses = {};
+    try { dirtyClasses = JSON.parse(localStorage.getItem(STORAGE_KEY_DIRTY) || '{}') || {}; } catch (e) { dirtyClasses = {}; }
+    let dirtySeq = 0;
+    function saveDirtyClasses() { localStorage.setItem(STORAGE_KEY_DIRTY, JSON.stringify(dirtyClasses)); }
+    function markClassDirty(cls) {
+      if (!cls) return null;
+      dirtyClasses[cls] = Date.now() + '-' + (++dirtySeq);
+      saveDirtyClasses();
+      return dirtyClasses[cls];
+    }
+    function isClassDirty(cls) { return !!dirtyClasses[cls]; }
+    function clearClassDirtyIf(cls, token) {
+      if (token && dirtyClasses[cls] === token) { delete dirtyClasses[cls]; saveDirtyClasses(); }
+    }
+    function clearClassDirty(cls) {
+      if (dirtyClasses[cls]) { delete dirtyClasses[cls]; saveDirtyClasses(); }
+    }
+    function clearAllDirty() { dirtyClasses = {}; saveDirtyClasses(); }
+
+    /* 名簿の中身を比べるための文字列（数字と文字の違い・空欄の有無の差は同じとみなす） */
+    function settingsSignature(arr) {
+      return JSON.stringify((arr || []).map(s => [
+        String(s.name || ''), !!s.isSpecial, !!s.isResource,
+        String(s.sibYear || ''), String(s.sibClass || ''), String(s.sibName || ''),
+        (s.extraSiblings || []).map(e => [String(e.sibYear || ''), String(e.sibClass || ''), String(e.sibName || '')])
+      ]));
+    }
+    /* 画面の名簿を取り込み、中身が変わったクラスに「未保存」の印をつける */
+    function syncDOMtoSettingsAndMarkDirty() {
+      const before = {};
+      classNames.forEach(cls => { before[cls] = settingsSignature(settingsData[cls]); });
+      syncDOMtoSettings();
+      classNames.forEach(cls => { if (settingsSignature(settingsData[cls]) !== before[cls]) markClassDirty(cls); });
+    }
 
     const soundSuccess = new Audio('https://actions.google.com/sounds/v1/cartoon/pop.ogg');
     const soundError = new Audio('https://actions.google.com/sounds/v1/alarms/beep_short.ogg');
@@ -1017,21 +1066,23 @@
     }
 
     function autoSaveSettingsLocal() {
-      syncDOMtoSettings();
+      syncDOMtoSettingsAndMarkDirty();
       localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(settingsData));
     }
 
     function addExtraSibling(cls, index) {
-      syncDOMtoSettings();
+      syncDOMtoSettingsAndMarkDirty();
       if (!settingsData[cls][index].extraSiblings) settingsData[cls][index].extraSiblings = [];
       settingsData[cls][index].extraSiblings.push({sibYear: "", sibClass: "", sibName: ""});
+      markClassDirty(cls);
       localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(settingsData));
       renderSettings();
     }
 
     function removeExtraSibling(cls, index, extIdx) {
-      syncDOMtoSettings();
+      syncDOMtoSettingsAndMarkDirty();
       if (settingsData[cls][index].extraSiblings) settingsData[cls][index].extraSiblings.splice(extIdx, 1);
+      markClassDirty(cls);
       localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(settingsData));
       renderSettings();
     }
@@ -1049,7 +1100,7 @@
       const sibClassInput = myRow.querySelector('.setting-sib-class');
       const sibNameInput = myRow.querySelector('.setting-sib-name');
       if (sibYearInput.value || sibClassInput.value || sibNameInput.value) return;
-      syncDOMtoSettings();
+      syncDOMtoSettingsAndMarkDirty();
       let foundSiblings = [];
       for (const cls of classNames) {
         for (const s of settingsData[cls]) {
@@ -1081,7 +1132,7 @@
           }
           renderSettings();
         }
-        syncDOMtoSettings();
+        syncDOMtoSettingsAndMarkDirty();
       }
     }
 
@@ -1831,7 +1882,7 @@
     }
 
     function saveSettings() {
-      syncDOMtoSettings();
+      syncDOMtoSettingsAndMarkDirty();
       const affectedClasses = applyBiDirectionalLinks();
       localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(settingsData));
       localStorage.setItem(STORAGE_KEY_NO_VISIT, JSON.stringify(noVisitData));
@@ -1849,6 +1900,8 @@
       updateScheduleSiblings();
       
       // 変更のあったクラスだけクラウドに保存
+      // （名前だけ直したクラスなど、未保存の印がついているクラスも保存する）
+      classNames.forEach(cls => { if (isClassDirty(cls)) affectedClasses.add(cls); });
       affectedClasses.forEach(cls => saveClassToCloud(cls));
       
       soundSuccess.currentTime = 0; soundSuccess.play().catch(()=>{});
@@ -1934,14 +1987,14 @@
     function areTheySiblings(cls1, name1, cls2, name2) {
       if (cls1.startsWith("特別支援学級") || cls1 === "通級学級") {
         const targetStudent = settingsData[cls2]?.find(s => s.name.trim() === name2);
-        if (targetStudent) {
+        if (targetStudent && name2 === name1) {
           if (cls1.startsWith("特別支援学級") && targetStudent.isSpecial) return true;
           if (cls1 === "通級学級" && targetStudent.isResource) return true;
         }
       }
       if (cls2.startsWith("特別支援学級") || cls2 === "通級学級") {
         const myStudent = settingsData[cls1]?.find(s => s.name.trim() === name1);
-        if (myStudent) {
+        if (myStudent && name1 === name2) {
           if (cls2.startsWith("特別支援学級") && myStudent.isSpecial) return true;
           if (cls2 === "通級学級" && myStudent.isResource) return true;
         }
@@ -2092,6 +2145,10 @@
       tdFootContent.style.cssText = "background:#fafafa;padding:8px;border-top:2px solid #ccc;";
       const noVisitContainer = document.createElement('div');
       noVisitContainer.style.cssText = "display:flex;gap:10px;overflow-x:auto;align-items:center;";
+      noVisitContainer.className = 'novisit-inputs';
+      // 印刷用：希望しない子の名前を「、」でつなげて表示（画面ではかくす）
+      const noVisitPrintText = document.createElement('div');
+      noVisitPrintText.className = 'novisit-print-text';
       function renderNoVisitContainer() {
         const activeNovisitId = document.activeElement ? document.activeElement.id : null;
         noVisitContainer.innerHTML = '';
@@ -2113,10 +2170,12 @@
           });
           noVisitContainer.appendChild(input);
         });
+        noVisitPrintText.textContent = list.filter(n => n.trim() !== "").join('、');
         if (activeNovisitId) setTimeout(() => { const el = document.getElementById(activeNovisitId); if (el) el.focus(); }, 0);
       }
       renderNoVisitContainer();
       tdFootContent.appendChild(noVisitContainer);
+      tdFootContent.appendChild(noVisitPrintText);
       trFoot.appendChild(tdFootContent);
       tfoot.appendChild(trFoot);
       for (let i = 1; i <= 5; i++) {
@@ -2146,18 +2205,18 @@
         if (otherCls === currentClass) return;
         if (scheduleData[otherCls] && scheduleData[otherCls][d] && scheduleData[otherCls][d][tIdx]) {
           const otherStudentName = scheduleData[otherCls][d][tIdx].studentName.trim();
-          if (otherStudentName && checkIsSibling(currentClass, otherCls, otherStudentName)) {
-            siblingsStr.push(`${otherCls} ${otherStudentName}`);
+          if (otherStudentName && checkIsSibling(currentClass, otherCls, otherStudentName, (scheduleData[currentClass]?.[d]?.[tIdx]?.studentName || "").trim())) {
+            siblingsStr.push(`${otherCls.replace(/^特別支援学級/, '特別支援')} ${otherStudentName}`);
           }
         }
       });
       return siblingsStr.join('\n');
     }
 
-    function checkIsSibling(currentClass, otherClass, otherStudentName) {
+    function checkIsSibling(currentClass, otherClass, otherStudentName, slotStudentName) {
       if (settingsData[otherClass]) {
         const targetStudent = settingsData[otherClass].find(s => s.name.trim() === otherStudentName);
-        if (targetStudent) {
+        if (targetStudent && otherStudentName === slotStudentName) {
           if (currentClass.startsWith("特別支援学級") && targetStudent.isSpecial) return true;
           if (currentClass === "通級学級" && targetStudent.isResource) return true;
         }
@@ -2457,9 +2516,9 @@
     ============================================= */
 
     // クラウド操作のスタブ（Firebase読み込み前）
-    function saveClassToCloud(cls) { /* Firebase初期化後に上書き */ }
+    function saveClassToCloud(cls) { markClassDirty(cls); /* Firebase初期化後に上書き */ }
     function saveClassToCloudThrowable(cls) { /* Firebase初期化後に上書き */ }
-    function saveAllClassesToCloud() { /* Firebase初期化後に上書き */ }
+    function saveAllClassesToCloud() { classNames.forEach(cls => markClassDirty(cls)); /* Firebase初期化後に上書き */ }
     function saveAllClassesToCloudWithReset(ts) { /* Firebase初期化後に上書き */ }
     function deleteClassFromCloud(cls) { /* Firebase初期化後に上書き */ }
     function saveGlobalConfigToCloud() { /* Firebase初期化後に上書き */ }
@@ -2490,6 +2549,24 @@
       const appId = typeof __app_id !== 'undefined' ? __app_id : 'homeVisitApp';
 
       let isSaving = false;
+      const pendingSaveClasses = new Set();   // 保存中に頼まれた保存（順番待ち）
+      let lastQuietPull = Date.now();         // 最後にクラウドから自動で読み込んだ時刻
+
+      // 順番待ちの保存を1つずつ実行する
+      function flushPendingSaves() {
+        if (isSaving || pendingSaveClasses.size === 0) return;
+        const next = pendingSaveClasses.values().next().value;
+        pendingSaveClasses.delete(next);
+        saveClassToCloud(next);
+      }
+
+      // 未保存の印がついているクラスをクラウドに保存する
+      function pushDirtyClasses() {
+        Object.keys(dirtyClasses).forEach(cls => {
+          if (classNames.includes(cls)) saveClassToCloud(cls);
+          else clearClassDirty(cls);
+        });
+      }
 
       // パス生成ヘルパー
       function globalConfigRef() {
@@ -2502,9 +2579,11 @@
       }
 
       // ★ クラス単位でクラウドに保存（他のクラスには一切触れない）
+      // （保存中に呼ばれた分は捨てずに順番待ちにし、今の保存が終わったら続けて保存する）
       saveClassToCloud = async function(cls) {
+        const token = markClassDirty(cls);
         if (!auth.currentUser) return;
-        if (isSaving) return; // 保存中の連鎖呼び出し防止
+        if (isSaving) { pendingSaveClasses.add(cls); return; }
         isSaving = true;
         try {
           setSyncStatus('syncing', '保存中...');
@@ -2515,18 +2594,21 @@
             conditions: JSON.stringify(conditionsData[cls] || {}),
             updatedAt: new Date().toISOString()
           });
+          clearClassDirtyIf(cls, token);
           setSyncStatus('synced', '保存完了');
         } catch (e) {
           console.error(`クラス ${cls} の保存失敗:`, e);
           setSyncStatus('error', '保存失敗');
         } finally {
           isSaving = false;
+          flushPendingSaves();
         }
       };
 
       // ★ クラス単位でクラウドに保存（条件クリア等、ロールバックが必要な処理用に例外を再スロー）
       saveClassToCloudThrowable = async function(cls) {
         if (!auth.currentUser) throw new Error('未ログインのため保存できません。');
+        const token = markClassDirty(cls);
         isSaving = true;
         try {
           setSyncStatus('syncing', '保存中...');
@@ -2537,6 +2619,7 @@
             conditions: JSON.stringify(conditionsData[cls] || {}),
             updatedAt: new Date().toISOString()
           });
+          clearClassDirtyIf(cls, token);
           setSyncStatus('synced', '保存完了');
         } catch (e) {
           console.error(`クラス ${cls} の保存失敗:`, e);
@@ -2544,11 +2627,14 @@
           throw e;
         } finally {
           isSaving = false;
+          flushPendingSaves();
         }
       };
 
       // ★ 全クラスをクラウドに保存（時間枠リセット時など）
       saveAllClassesToCloud = async function() {
+        const tokens = {};
+        classNames.forEach(cls => { tokens[cls] = markClassDirty(cls); });
         if (!auth.currentUser) return;
         isSaving = true;
         try {
@@ -2564,17 +2650,21 @@
             });
           });
           await batch.commit();
+          Object.keys(tokens).forEach(cls => clearClassDirtyIf(cls, tokens[cls]));
           setSyncStatus('synced', '全クラス保存完了');
         } catch (e) {
           console.error("全クラス保存失敗:", e);
           setSyncStatus('error', '保存失敗');
         } finally {
           isSaving = false;
+          flushPendingSaves();
         }
       };
 
       // ★ 初期化用：日程表と条件をクラウドで空にし、初期化タイムスタンプを記録
       saveAllClassesToCloudWithReset = async function(resetTimestamp) {
+        const tokens = {};
+        classNames.forEach(cls => { tokens[cls] = markClassDirty(cls); });
         if (!auth.currentUser) return;
         isSaving = true;
         try {
@@ -2603,6 +2693,7 @@
           });
 
           await batch.commit();
+          Object.keys(tokens).forEach(cls => clearClassDirtyIf(cls, tokens[cls]));
           setSyncStatus('synced', '初期化完了');
         } catch (e) {
           console.error("初期化失敗:", e);
@@ -2610,11 +2701,14 @@
           throw e;
         } finally {
           isSaving = false;
+          flushPendingSaves();
         }
       };
 
       // ★ クラス削除
       deleteClassFromCloud = async function(cls) {
+        clearClassDirty(cls);
+        pendingSaveClasses.delete(cls);
         if (!auth.currentUser) return;
         try {
           await deleteDoc(classDocRef(cls));
@@ -2643,7 +2737,13 @@
       // ★ クラウドから全データを読み込み（起動時・ログイン時・手動同期時）
       async function loadAllFromCloud() {
         if (!auth.currentUser) return false;
+        // 画面の準備（このパソコンに保存してあるデータの読み込み）が終わるまで待つ
+        if (document.readyState !== 'complete') {
+          await new Promise(resolve => window.addEventListener('load', () => setTimeout(resolve, 0), { once: true }));
+        }
         setSyncStatus('syncing', '読み込み中...');
+        // 読み込みを始めた時点で未保存（保存中も含む）のクラス
+        const dirtyAtStart = new Set(Object.keys(dirtyClasses));
         try {
           // 0. 旧データ構造からの移行チェック
           //    旧: artifacts/{appId}/users/{uid}/appData/main に全データが入っている
@@ -2730,21 +2830,39 @@
           // 1. グローバル設定を読み込む（新構造）
           if (globalSnap.exists()) {
             const gd = globalSnap.data();
-            if (gd.classNames) classNames = JSON.parse(gd.classNames);
+            if (gd.classNames) {
+              // 未保存の変更があるクラスは、クラウドの一覧に無くても残す
+              const keepCls = classNames.filter(c => dirtyAtStart.has(c) || isClassDirty(c));
+              classNames = JSON.parse(gd.classNames);
+              keepCls.forEach(c => { if (!classNames.includes(c)) classNames.push(c); });
+            }
             if (gd.timeConfig) timeConfig = JSON.parse(gd.timeConfig);
             if (gd.dateConfig) dateConfig = JSON.parse(gd.dateConfig);
             if (gd.settingsPassword) settingsPassword = gd.settingsPassword;
-            if (gd.lastResetAt) localStorage.setItem('homeVisitLastResetAt_v1', gd.lastResetAt);
+            if (gd.lastResetAt) {
+              // クラウドの初期化のほうが新しいときだけ記録し、それより前の未保存の変更は捨てる
+              const localResetAt = localStorage.getItem('homeVisitLastResetAt_v1');
+              if (!localResetAt || new Date(gd.lastResetAt) > new Date(localResetAt)) {
+                localStorage.setItem('homeVisitLastResetAt_v1', gd.lastResetAt);
+                clearAllDirty();
+                dirtyAtStart.clear();
+              }
+            }
             generateTimeSlots();
           }
 
           // 2. 全クラスのデータを読み込む
           const classesCol = collection(db, 'artifacts', appId, 'users', auth.currentUser.uid, 'classes');
           const classesSnap = await getDocs(classesCol);
-          
+
           classesSnap.forEach(docSnap => {
             const cls = decodeURIComponent(docSnap.id);
             const data = docSnap.data();
+            // このパソコンに未保存の変更があるクラスは、クラウドの古いデータで上書きしない
+            if (dirtyAtStart.has(cls) || isClassDirty(cls)) {
+              if (!classNames.includes(cls)) classNames.push(cls);
+              return;
+            }
             if (data.settings) settingsData[cls] = JSON.parse(data.settings);
             if (data.schedule) scheduleData[cls] = JSON.parse(data.schedule);
             if (data.noVisit) noVisitData[cls] = JSON.parse(data.noVisit);
@@ -2782,6 +2900,9 @@
           if (activeTab && activeTab.dataset.target === 'tab-conditions') renderConditions();
 
           setSyncStatus('synced', '同期完了');
+          lastQuietPull = Date.now();
+          // 未保存の変更が残っているクラスをクラウドに保存
+          pushDirtyClasses();
           return true;
         } catch (e) {
           console.error("クラウド読み込み失敗:", e);
@@ -2795,8 +2916,10 @@
         if (!auth.currentUser) { alert("クラウドに接続されていません。ログインしてください。"); return; }
         
         // 1. まず現在のローカルの変更をDOMから吸い上げる
-        syncDOMtoSettings();
-        
+        syncDOMtoSettingsAndMarkDirty();
+        // 読み込みを始めた時点で未保存（保存中も含む）のクラス
+        const dirtyAtStart = new Set(Object.keys(dirtyClasses));
+
         // 2. クラウドから最新データを読み込む
         setSyncStatus('syncing', 'クラウド読み込み中...');
         let cloudSettings = {};
@@ -2865,6 +2988,9 @@
           });
           // ローカルの初期化タイムスタンプをクラウドに合わせる
           localStorage.setItem('homeVisitLastResetAt_v1', cloudResetAt);
+          // 初期化より前の未保存の変更も破棄する
+          clearAllDirty();
+          dirtyAtStart.clear();
         }
 
         // 3. クラス単位でマージ
@@ -2872,75 +2998,22 @@
         const allClasses = new Set([...classNames, ...cloudClassNames]);
         const mergedClassNames = [...allClasses];
         
-        // 現在画面に表示しているクラス（このクラスは今自分が操作中なのでローカルを優先）
-        const activeTabElem = document.querySelector('.tab-btn.active');
-        const currentActiveTab = activeTabElem ? activeTabElem.dataset.target : '';
-        const currentViewingClass = document.getElementById('schedule-class-select').value;
-        const isEditingTab = (currentActiveTab === 'tab-schedule' || currentActiveTab === 'tab-conditions' || currentActiveTab === 'tab-settings');
-        
+        // ★ クラスごとに「このパソコンに未保存の変更があるか」で決める
+        //   ・未保存の変更がない → クラウドの最新を採用（ほかのパソコンで直した内容を取り込む）
+        //   ・未保存の変更がある → このパソコンのデータを採用し、あとでクラウドに保存する
+        //   （以前は「件数の多いほう」を採用していたため、配置を外す・希望しないを戻すなど
+        //     件数が減る変更が、古いクラウドのデータに負けて元に戻っていた）
         allClasses.forEach(cls => {
-          // 今まさに画面で開いているクラスはローカルを無条件優先
-          const isMyActiveClass = (cls === currentViewingClass && isEditingTab);
-          
-          // 名前の入力数をカウント
-          const localNameCount = settingsData[cls] ? settingsData[cls].filter(s => s.name.trim() !== '').length : 0;
-          const cloudNameCount = cloudSettings[cls] ? cloudSettings[cls].filter(s => s.name.trim() !== '').length : 0;
-          
-          // 配置済みスロット数をカウント
-          const countSlots = (sched) => {
-            if (!sched) return 0;
-            let count = 0;
-            sched.forEach(day => { if(day) day.forEach(slot => { if(slot && slot.studentName && slot.studentName.trim() !== '') count++; }); });
-            return count;
-          };
-          const localSlotCount = countSlots(scheduleData[cls]);
-          const cloudSlotCount = countSlots(cloudSchedule[cls]);
-
-          // 名簿のマージ
-          if (isMyActiveClass) {
-            // 自分が見ているクラス → ローカル優先
-          } else if (localNameCount === 0 && cloudNameCount > 0) {
-            // ローカルが空、クラウドにデータあり → クラウド採用
-            settingsData[cls] = cloudSettings[cls];
-          } else if (localNameCount > 0 && cloudNameCount > localNameCount) {
-            // 両方にデータあり、クラウドの方が多い → クラウド採用
-            settingsData[cls] = cloudSettings[cls];
+          const keepLocal = dirtyAtStart.has(cls) || isClassDirty(cls);
+          if (!keepLocal) {
+            if (cloudSettings[cls]) settingsData[cls] = cloudSettings[cls];
+            if (cloudSchedule[cls]) scheduleData[cls] = cloudSchedule[cls];
+            if (cloudNoVisit[cls]) noVisitData[cls] = cloudNoVisit[cls];
+            if (cloudConditions[cls]) conditionsData[cls] = cloudConditions[cls];
           }
-          // それ以外（ローカルの方が多いか同じ）→ ローカル維持
           if (!settingsData[cls]) settingsData[cls] = generateEmptyClass();
-
-          // 日程のマージ
-          if (isMyActiveClass) {
-            // 自分が見ているクラス → ローカル優先
-          } else if (localSlotCount === 0 && cloudSlotCount > 0) {
-            scheduleData[cls] = cloudSchedule[cls];
-          } else if (localSlotCount > 0 && cloudSlotCount > localSlotCount) {
-            scheduleData[cls] = cloudSchedule[cls];
-          }
           if (!scheduleData[cls]) scheduleData[cls] = generateEmptySchedule();
-
-          // noVisitのマージ
-          const localNoVisitCount = noVisitData[cls] ? noVisitData[cls].filter(n => n.trim() !== '').length : 0;
-          const cloudNoVisitCount = cloudNoVisit[cls] ? cloudNoVisit[cls].filter(n => n.trim() !== '').length : 0;
-          if (!isMyActiveClass) {
-            if (localNoVisitCount === 0 && cloudNoVisitCount > 0) {
-              noVisitData[cls] = cloudNoVisit[cls];
-            } else if (cloudNoVisitCount > localNoVisitCount) {
-              noVisitData[cls] = cloudNoVisit[cls];
-            }
-          }
           if (!noVisitData[cls]) noVisitData[cls] = [""];
-
-          // conditionsのマージ
-          const localCondCount = conditionsData[cls] ? Object.keys(conditionsData[cls]).length : 0;
-          const cloudCondCount = cloudConditions[cls] ? Object.keys(cloudConditions[cls]).length : 0;
-          if (!isMyActiveClass) {
-            if (localCondCount === 0 && cloudCondCount > 0) {
-              conditionsData[cls] = cloudConditions[cls];
-            } else if (cloudCondCount > localCondCount) {
-              conditionsData[cls] = cloudConditions[cls];
-            }
-          }
           if (!conditionsData[cls]) conditionsData[cls] = {};
         });
 
@@ -2965,8 +3038,12 @@
             updatedAt: new Date().toISOString()
           });
 
-          // 各クラス
+          // 各クラス（未保存の変更があるクラスと、クラウドにまだ無いクラスだけを保存する。
+          //   ほかのクラスは書き戻さないので、ほかのパソコンで直した内容を古いデータで消さない）
+          const writtenTokens = {};
           classNames.forEach(cls => {
+            if (!(isClassDirty(cls) || dirtyAtStart.has(cls) || !cloudSettings[cls])) return;
+            writtenTokens[cls] = dirtyClasses[cls] || null;
             batch.set(classDocRef(cls), {
               settings: JSON.stringify(settingsData[cls] || []),
               schedule: JSON.stringify(scheduleData[cls] || []),
@@ -2977,6 +3054,8 @@
           });
 
           await batch.commit();
+          Object.keys(writtenTokens).forEach(cls => clearClassDirtyIf(cls, writtenTokens[cls]));
+          lastQuietPull = Date.now();
           
           // 6. UI更新
           renderTimeDateConfig();
@@ -2995,6 +3074,20 @@
           setSyncStatus('error', '同期失敗');
         }
       };
+
+      // ★ ほかの画面から戻ってきたとき、クラウドの最新を自動で読み込む
+      //   （開いたままのパソコンが古いデータのまま保存して、ほかの先生の変更を消さないように）
+      async function quietPullFromCloud() {
+        if (!auth.currentUser) return;
+        if (isSaving) return;
+        if (Date.now() - lastQuietPull < 15000) return;
+        lastQuietPull = Date.now();
+        await loadAllFromCloud();
+      }
+      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') quietPullFromCloud(); });
+      window.addEventListener('focus', () => { quietPullFromCloud(); });
+      // ネットにつながり直したら、保存できなかった分を保存する
+      window.addEventListener('online', () => { if (auth.currentUser) pushDirtyClasses(); });
 
       // === 認証処理 ===
       const initAuth = async () => {
